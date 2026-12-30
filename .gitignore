@@ -1,0 +1,19 @@
+# 运行数据（个人使用记录，不入库）
+data/
+release/
+
+# 构建产物
+*.exe
+*.pdb
+*.new.exe
+bin/
+obj/
+.vs/
+
+# 草稿 / 过期截图（不入库）
+docs/_*.png
+docs/stats-live.png
+docs/stats-preview.miora
+docs/menu-preview.png
+docs/ui-light.png
+docs/ui-dark.png
