@@ -126,8 +126,13 @@ DeviceBattery/
 ├─ build.ps1 / build.bat  编译脚本
 ├─ docs/                  预览截图
 ├─ README.md              本说明
-└─ README.txt             完整手册与逐版本更新日志
+├─ README.txt             完整手册与逐版本更新日志
+└─ LICENSE                MIT 许可证
 ```
+
+## 许可证
+
+[MIT](./LICENSE) © 2026 kommend2020
 
 ## 版本
 
