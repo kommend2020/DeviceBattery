@@ -26,9 +26,9 @@ using Timer = System.Windows.Forms.Timer;
 [assembly: System.Reflection.AssemblyTitle("设备电量监控")]
 [assembly: System.Reflection.AssemblyProduct("设备电量监控")]
 [assembly: System.Reflection.AssemblyDescription("键盘 + 鼠标双设备电量托盘监视器")]
-[assembly: System.Reflection.AssemblyVersion("1.9.9.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.9.9.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.9.9")]
+[assembly: System.Reflection.AssemblyVersion("1.10.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.10.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.10.0")]
 
 // =====================================================================
 //  数据模型
@@ -1307,6 +1307,25 @@ sealed class Cycle
         }
     }
 
+    // ---- 折算到 0% 的预估续航 ----
+    // 有的轮次用到 7% 就充电、有的用到 2%，直接比「已用时长」对不齐。为了让每轮
+    // 续航可比，按本轮实测掉电速度把没跑完的 Low% 折算成时长，统一成「满电用到 0%」。
+    // 只是估算口径，不改 Low / UseHours 这两个真实观测值，也不影响循环识别。
+    // 降幅不到 20% 的轮次外推误差太大（掉 5% 折出 20 倍），不折算，直接用实测值。
+    public const int MinNormDrop = 20;
+    public bool Extrapolated
+    {
+        get { return UseHours >= 0.25 && Peak - Low >= MinNormDrop && Low > 0; }
+    }
+    public double EstHours
+    {
+        get
+        {
+            if (!Extrapolated) return UseHours;
+            return UseHours * Peak / (Peak - Low);    // = 实测 + Low/(掉电速度)
+        }
+    }
+
     // 电量抖动过滤：键盘这类设备的上报有 ±1~2 的毛刺，单点毛刺会被误判成一次充电。
     // 只处理「小幅」波动（相邻差 ≤ 3%），真实的充放电跳变原样保留：
     //   · 三格中值：把单点凸起/凹陷抹平（50,52,50 → 50,50,50）
@@ -2393,7 +2412,7 @@ sealed class StatsPanel : Form
     Cycle curCycle;      // 最后一次充满之后的本次使用（还没等到下一次充电）
     List<Cycle> allCycles = new List<Cycle>();   // 全量库里的所有循环，供「最近循环」列表用
     int avgCount;        // 全量库里有效完整循环的个数（≥0.25h）
-    double avgHours;     // 这些循环的在线时长平均值；少于 2 次不算平均
+    double avgHours;     // 这些循环折算到 0% 的平均时长；少于 2 次不算平均
 
     // 预计还能用多久：用放电片段的平均掉电速度折算
     bool predOk;
@@ -2579,7 +2598,7 @@ sealed class StatsPanel : Form
             if (!c.Complete) { curCycle = c; continue; }
             if (c.Use.TotalHours < 0.25) continue;   // 拔插几分钟就完工的不算一次续航
             lastDone = c;
-            sumAvg += c.Use.TotalHours;
+            sumAvg += c.EstHours;
             avgCount++;
         }
         avgHours = avgCount > 0 ? sumAvg / avgCount : 0;
@@ -2613,14 +2632,15 @@ sealed class StatsPanel : Form
             return;
         }
 
-        const double Reserve = 5;    // 设备到 0% 之前基本就自己关机了，留 5% 余量
-        double h = (lvl - Reserve) / predRate;
+        // 以前留 5% 余量并把负数压 0：电量掉到 5% 以下以后预测恒为 0，界面一直卡在
+        // 「不到 1 小时」。实测 5%→4% 还能撑两小时，5% 余量并不成立，现在算到 0%。
+        double h = lvl / predRate;
         if (h < 0) h = 0;
 
         predOk = true;
         predHours = h;
         predObsH = obsH;
-        predVal = Rem(h);
+        predVal = lvl <= 0 ? "电量耗尽" : Rem(h);
         // 小字只留速率。「实测 xx 小时」是过程量，写多了反而挤掉有用的信息。
         predNote = predRate.ToString("0.00") + "%/时";
     }
@@ -2842,8 +2862,11 @@ sealed class StatsPanel : Form
         string v1 = "--", n1 = "还没有完整循环";
         if (lastDone != null)
         {
-            v1 = Dur(lastDone.Use);
+            // 续航统一折算到 0%：用到 7% 就充电的轮次也能和用到 2% 的轮次直接比
+            v1 = lastDone.Extrapolated ? "约 " + Dur2(lastDone.EstHours) : Dur(lastDone.Use);
             n1 = lastDone.Peak + "% → " + lastDone.Low + "%";
+            if (lastDone.Extrapolated)
+                n1 += " · 实测 " + Dur2(lastDone.UseHours);
         }
         DrawMetric(g, t, mLeft, my, "上次续航", v1, n1);
 
@@ -2891,7 +2914,7 @@ sealed class StatsPanel : Form
             using (SolidBrush tb = new SolidBrush(t.TextSub))
                 g.DrawString(c.Peak + "% → " + c.Low + "%", S8, tb, left + 236, y);
 
-            string ds = Dur(c.Use);
+            string ds = c.Extrapolated ? "约 " + Dur2(c.EstHours) : Dur(c.Use);
             using (SolidBrush db = new SolidBrush(t.TextMain))
             {
                 SizeF sz = g.MeasureString(ds, S8);
@@ -3018,8 +3041,8 @@ sealed class StatsPanel : Form
     static readonly string[] HelpLines = new string[]
     {
         "· 掉电速度 = 掉电% ÷ 在线时长，充电不算",
-        "· 还能用 =（当前电量 − 5%）÷ 掉电速度",
-        "· 5% 是关机余量；数据不够就显示 --",
+        "· 还能用 = 当前电量 ÷ 掉电速度（算到 0%）",
+        "· 数据不够就显示 --",
     };
 
     // 圆里的问号。不用字体、不用位图，全部按圆心算坐标 ——
@@ -3067,14 +3090,14 @@ sealed class StatsPanel : Form
         if (avgCount >= 2)
             return new string[]
             {
-                "· 每轮「充满 → 下次充电」的在线时长",
-                "· 把这些轮次取平均，至少 2 轮才算",
+                "· 每轮「充满 → 下次充电」折算到 0% 的时长",
+                "· 剩余电量按该轮掉电速度估算，至少 2 轮",
                 "· 现在 " + avgCount + " 轮，平均 " + Dur2(avgHours),
             };
         return new string[]
         {
-            "· 每轮「充满 → 下次充电」的在线时长",
-            "· 把这些轮次取平均，至少 2 轮才算",
+            "· 每轮「充满 → 下次充电」折算到 0% 的时长",
+            "· 剩余电量按该轮掉电速度估算，至少 2 轮",
             "· 数据不足（现在 " + avgCount + " 轮）",
         };
     }
@@ -3883,7 +3906,7 @@ sealed class TrayMenu : Form
 // =====================================================================
 sealed class TrayApp : ApplicationContext
 {
-    public const string Version = "1.9.9";
+    public const string Version = "1.10.0";
     public const string RunName = "DeviceBattery";
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
